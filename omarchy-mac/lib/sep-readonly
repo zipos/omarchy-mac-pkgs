@@ -32,10 +32,61 @@ mem_sleep_is_deep() {
   [[ -r $mode && $(<"$mode") == *"[deep]"* ]]
 }
 
+dt_status_okay() {
+  [[ ! -e $1/status || $(tr -d '\0' <"$1/status") == "okay" ]]
+}
+
+dt_status_disabled() {
+  [[ -r $1/status && $(tr -d '\0' <"$1/status") == "disabled" ]]
+}
+
+# Match drivers/soc/apple/dt.rs::enable_sep_and_dart() and drivers/of/fdt.c:
+# compare the non-zero first 4-byte phandle cell of mboxes against the mailbox
+# node's phandle/linux,phandle, failing closed if both exist with different values.
+enclave_mbox_okay() {
+  local node=$1 mbox prop
+  [[ -r $node/mboxes ]] && (( $(wc -c <"$node/mboxes") >= 4 )) || return 1
+  ! cmp -n 4 -s "$node/mboxes" /dev/zero || return 1
+  for mbox in "$tree"/mailbox@* "$tree"/mbox@* "$tree"/soc/mailbox@* "$tree"/soc/mbox@*; do
+    if [[ -e $mbox/phandle && -e $mbox/linux,phandle ]]; then
+      [[ -r $mbox/phandle && -r $mbox/linux,phandle ]] || continue
+      (( $(wc -c <"$mbox/phandle") == 4 && $(wc -c <"$mbox/linux,phandle") == 4 )) || continue
+      cmp -s "$mbox/phandle" "$mbox/linux,phandle" || continue
+      prop=$mbox/phandle
+    elif [[ -e $mbox/phandle ]]; then
+      prop=$mbox/phandle
+    elif [[ -e $mbox/linux,phandle ]]; then
+      prop=$mbox/linux,phandle
+    else
+      continue
+    fi
+    if [[ -r $prop ]] && (( $(wc -c <"$prop") == 4 )) &&
+      cmp -n 4 -s "$node/mboxes" "$prop"; then
+      dt_status_okay "$mbox"
+      return $?
+    fi
+  done
+  return 1
+}
+
+m4_soc() {
+  compatible "$tree" t8132 || compatible "$tree" t6040 || compatible "$tree" t6041
+}
+
 enclave_enabled() {
   local node
-  for node in "$tree"/soc/sep@*; do
-    if compatible "$node" sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
+  for node in "$tree"/soc/sep@* "$tree"/sep@*; do
+    compatible "$node" sep || continue
+    if dt_status_okay "$node"; then
+      if m4_soc || [[ -e $node/mboxes ]]; then
+        enclave_mbox_okay "$node" || continue
+      fi
+      return 0
+    fi
+    # On T6040 and T6041 (t604x.dtsi), the root SEP node stays disabled until
+    # apple_sep enables it via OF changeset at module init, gated on sep_mbox.
+    if { compatible "$tree" t6040 || compatible "$tree" t6041; } &&
+      dt_status_disabled "$node" && enclave_mbox_okay "$node"; then
       return 0
     fi
   done
@@ -104,7 +155,7 @@ evaluate_sleep_request() {
   sleep_opted_in || return 0
   (( deep_available )) && [[ -r $tree/chosen/aurora,s2r-mailbox ]] || return 0
 
-  if compatible "$tree" j700 && compatible "$tree" t8140; then
+  if { compatible "$tree" j700 && compatible "$tree" t8140; } || m4_soc; then
     sleep_decision=allow
     return 0
   fi

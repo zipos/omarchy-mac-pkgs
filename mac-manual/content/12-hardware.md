@@ -81,13 +81,14 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 ### Read-only Secure Enclave startup
 
-On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. If Touch ID is off, you can try [starting the enclave read-only]({{page:security}}#read-only-secure-enclave-startup). This is experimental. Back up macOS and save your work before testing.
+On some Macs the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. If Touch ID is off, you can try [starting the enclave read-only]({{page:security}}#read-only-secure-enclave-startup). This is experimental. Back up macOS and save your work before testing.
 
 | Mac | Deep sleep | Microphone |
 | --- | --- | --- |
 | 2020 M1 MacBook Air (`apple,j313`) | 13.5 OS firmware, linux-aurora 7.3.0.aurora15 or newer | No firmware version check |
 | MacBook Neo (`apple,j700`) | With deep sleep available | — |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 OS firmware, also requires the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | — |
+| M4, M4 Pro and M4 Max (`apple,t8132`, `apple,t6040`, `apple,t6041`) | With deep sleep available | — |
 
 Check the board with `tr '\0' '\n' </proc/device-tree/compatible` and the OS firmware with `tr -d '\0' </proc/device-tree/chosen/asahi,os-fw-version`. On the M1 Air, the sleep option requires linux-aurora 7.3.0.aurora15 or newer; earlier kernels lack the Air’s 13.5 display wake path and can leave the panel off after waking. Check the running release with `uname -r` (for example, `7.3.0-15-1-ARCH`). Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
 

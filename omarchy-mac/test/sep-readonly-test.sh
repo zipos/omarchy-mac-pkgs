@@ -646,3 +646,129 @@ for scenario in disabled custom cmdline terminator config-error loader service m
   esac
 done
 pass 'conflicts, missing prerequisites and incomplete or writable attaches fail closed through the M1 Pro policy'
+
+m4_fixture() {
+  local board=$1 soc=$2 sep_path=$3 sep_status=$4 mbox_path=$5 mbox_status=$6 fw=${7-26.6.2}
+  fixture "$board" "$soc"
+  rm -rf "$tree/soc/sep@1"
+  mkdir -p "$tree/$sep_path" "$tree/$mbox_path"
+  printf 'apple,sep\0' >"$tree/$sep_path/compatible"
+  if [[ -n $sep_status ]]; then
+    printf '%s\0' "$sep_status" >"$tree/$sep_path/status"
+  fi
+  printf '\x00\x00\x00\x42' >"$tree/$sep_path/mboxes"
+  printf '\x00\x00\x00\x42' >"$tree/$mbox_path/phandle"
+  if [[ -n $mbox_status ]]; then
+    printf '%s\0' "$mbox_status" >"$tree/$mbox_path/status"
+  fi
+  if [[ -n $fw ]]; then
+    printf '%s\0' "$fw" >"$tree/chosen/asahi,os-fw-version"
+  else
+    rm -f "$tree/chosen/asahi,os-fw-version"
+  fi
+}
+
+# M4 (T8132), M4 Pro (T6040), and M4 Max (T6041) laptops and desktops opt into
+# deep sleep without a 13.5 firmware check or aurora15 cutoff. T6040/T6041 have
+# root /sep@* disabled in DT until apple_sep enables it, gated on sep_mbox.
+m4_fixture j713 t8132 soc/sep@3aa600000 '' soc/mbox@3aa608000 okay 26.6.2
+kernel 7.3.0-14-1-ARCH
+touch "$settings/sep-deep-sleep"
+"$helper" --needed || fail 'T8132 deep sleep must be needed'
+one_load 'M4 (T8132) deep sleep with Touch ID off'
+[[ $(<"$mode") == "deep" ]] || fail 'M4 (T8132) must restore deep sleep'
+show_mode
+if "$helper" --needed; then fail 'T8132 must skip ExecCondition once healthy'; fi
+
+m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2
+touch "$settings/sep-deep-sleep"
+"$helper" --needed || fail 'T6040 deep sleep must be needed'
+one_load 'M4 Pro (T6040) deep sleep with root disabled SEP and enabled sep_mbox'
+[[ $(<"$mode") == "deep" ]] || fail 'M4 Pro (T6040) must restore deep sleep'
+show_mode
+if "$helper" --needed; then fail 'T6040 must skip ExecCondition once healthy'; fi
+
+m4_fixture j616c t6041 sep@406600000 disabled mailbox@406608000 okay 27.2
+touch "$settings/sep-deep-sleep"
+"$helper" --needed || fail 'T6041 deep sleep must be needed'
+one_load 'M4 Max (T6041) laptop deep sleep with root disabled SEP and enabled sep_mbox'
+[[ $(<"$mode") == "deep" ]] || fail 'M4 Max (T6041) must restore deep sleep'
+
+m4_fixture j575c t6041 sep@406600000 disabled mailbox@406608000 okay ''
+[[ ! -e $tree/chosen/asahi,os-fw-version ]] || fail 'desktop fixture must omit os-fw-version'
+touch "$settings/sep-deep-sleep"
+"$helper" --needed || fail 'T6041 desktop without os-fw-version must be needed'
+one_load 'M4 Max (T6041) desktop deep sleep without os-fw-version'
+[[ $(<"$mode") == "deep" ]] || fail 'M4 Max (T6041) desktop must restore deep sleep'
+
+# linux,phandle fallback (when phandle is absent), identical phandle aliases,
+# and multi-node scanning work.
+m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2
+mv "$tree/mailbox@406608000/phandle" "$tree/mailbox@406608000/linux,phandle"
+mkdir -p "$tree/soc/sep@1"
+printf 'apple,sep\0' >"$tree/soc/sep@1/compatible"
+printf 'disabled\0' >"$tree/soc/sep@1/status"
+touch "$settings/sep-deep-sleep"
+one_load 'M4 Pro (T6040) with linux,phandle fallback and earlier unusable SEP candidate'
+[[ $(<"$mode") == "deep" ]] || fail 'T6040 linux,phandle fallback must restore deep sleep'
+
+m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2
+cp "$tree/mailbox@406608000/phandle" "$tree/mailbox@406608000/linux,phandle"
+touch "$settings/sep-deep-sleep"
+one_load 'M4 Pro (T6040) with matching phandle and linux,phandle aliases'
+[[ $(<"$mode") == "deep" ]] || fail 'T6040 matching phandle aliases must restore deep sleep'
+
+# Disabled sep_mbox, missing/zero/truncated/mismatched/conflicting phandles,
+# fail/reserved T604x status, missing mboxes on M4, or disabled non-T604x SEP
+# must fail closed without mutating mem_sleep or waiting on udevadm.
+for bad in t8132-mbox-off t8132-no-mboxes t6040-mbox-off t6041-no-mboxes \
+  t6040-short-mboxes t6040-bad-phandle t6040-zero-phandle t6040-bad-provider-len \
+  t6040-conflicting-phandle t6040-conflicting-phandle-rev t6040-status-fail \
+  t6041-status-reserved j313-disabled-with-mbox; do
+  case $bad in
+    t8132-mbox-off) m4_fixture j713 t8132 soc/sep@3aa600000 '' soc/mbox@3aa608000 disabled 26.6.2 ;;
+    t8132-no-mboxes) m4_fixture j713 t8132 soc/sep@3aa600000 '' soc/mbox@3aa608000 okay 26.6.2; rm "$tree/soc/sep@3aa600000/mboxes" ;;
+    t6040-mbox-off) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 disabled 26.6.2 ;;
+    t6041-no-mboxes) m4_fixture j616c t6041 sep@406600000 disabled mailbox@406608000 okay 27.2; rm "$tree/sep@406600000/mboxes" ;;
+    t6040-short-mboxes) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2; printf '\x00\x00' >"$tree/sep@406600000/mboxes" ;;
+    t6040-bad-phandle) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2; printf '\x00\x00\x00\x99' >"$tree/sep@406600000/mboxes" ;;
+    t6040-zero-phandle) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2; printf '\x00\x00\x00\x00' >"$tree/sep@406600000/mboxes"; printf '\x00\x00\x00\x00' >"$tree/mailbox@406608000/phandle" ;;
+    t6040-bad-provider-len) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2; printf '\x00\x42' >"$tree/mailbox@406608000/phandle" ;;
+    t6040-conflicting-phandle) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2; printf '\x00\x00\x00\x99' >"$tree/mailbox@406608000/phandle"; printf '\x00\x00\x00\x42' >"$tree/mailbox@406608000/linux,phandle" ;;
+    t6040-conflicting-phandle-rev) m4_fixture j616s t6040 sep@406600000 disabled mailbox@406608000 okay 26.6.2; printf '\x00\x00\x00\x42' >"$tree/mailbox@406608000/phandle"; printf '\x00\x00\x00\x99' >"$tree/mailbox@406608000/linux,phandle" ;;
+    t6040-status-fail) m4_fixture j616s t6040 sep@406600000 fail mailbox@406608000 okay 26.6.2 ;;
+    t6041-status-reserved) m4_fixture j616c t6041 sep@406600000 reserved mailbox@406608000 okay 27.2 ;;
+    j313-disabled-with-mbox) m4_fixture j313 t8103 soc/sep@242400000 disabled soc/mbox@242408000 okay 13.5 ;;
+  esac
+  touch "$settings/sep-deep-sleep"
+  if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$bad must fail closed before waiting"; fi
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$bad must leave mem_sleep untouched"
+done
+
+# M4 skips cleanly when s2idle is chosen, mailbox is absent, Touch ID is on, or
+# only m1-microphone is present; policy refusals leave mem_sleep untouched.
+for soc in t8132 t6040 t6041; do
+  m4_fixture j616s "$soc" sep@406600000 disabled mailbox@406608000 okay 26.6.2
+  [[ $soc != t8132 ]] || m4_fixture j713 t8132 soc/sep@3aa600000 '' soc/mbox@3aa608000 okay 26.6.2
+  touch "$settings/m1-microphone"
+  if "$helper" --needed; then fail "$soc must skip m1-microphone alone"; fi
+  "$helper" >"$work/log" 2>&1 || fail "$soc must exit 0 on m1-microphone alone"
+  [[ ! -s $root/calls ]] || fail "$soc must not load for m1-microphone alone"
+
+  touch "$settings/sep-deep-sleep"
+  echo '[s2idle] deep' >"$mode"
+  if "$helper" --needed; then fail "$soc must skip when s2idle is selected"; fi
+
+  echo 's2idle [deep]' >"$mode"
+  rm "$tree/chosen/aurora,s2r-mailbox"
+  if "$helper" --needed; then fail "$soc must skip without aurora,s2r-mailbox"; fi
+
+  touch "$tree/chosen/aurora,s2r-mailbox" "$settings/touchid-on"
+  if "$helper" --needed; then fail "$soc must skip when touchid-on exists"; fi
+
+  rm "$settings/touchid-on"
+  echo 'options apple_sep xart_writes=1' >"$root/config"
+  if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$soc must refuse custom options before waiting"; fi
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$soc must leave mem_sleep untouched on policy refusal"
+done
+pass 'M4 (T8132/T6040/T6041) deep sleep honors SEP/mailbox DT availability, skips cleanly when ineligible, and fails closed'
